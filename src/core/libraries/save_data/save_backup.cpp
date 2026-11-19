@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
+// SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -12,6 +12,7 @@
 
 #include "core/libraries/kernel/threads.h"
 #include "core/libraries/kernel/threads/pthread.h"
+#include "core/libraries/libs.h"
 #include "save_backup.h"
 #include "save_instance.h"
 #include "savedata_error.h"
@@ -78,8 +79,20 @@ static void CopyShareReadWrite(const std::filesystem::path& from, const std::fil
     dst.Close();
 }
 
+struct LibkernelImports {
+    Symbol<&Kernel::posix_pthread_attr_destroy, "zHchY8ft5pk"> posix_pthread_attr_destroy;
+    Symbol<&Kernel::posix_pthread_attr_init, "wtkt-teR1so"> posix_pthread_attr_init;
+    Symbol<&Kernel::posix_pthread_attr_setstack, "-SrbXpGR1f0"> posix_pthread_attr_setstack;
+    Symbol<&Kernel::posix_pthread_create, "OxhIB8LB-PQ"> posix_pthread_create;
+    Symbol<&Kernel::posix_pthread_join, "h9CcP3J0oVM"> posix_pthread_join;
+};
+
+static const LibkernelImports* g_libkernel{};
+static constexpr size_t BackupThreadStackSize = 1_MB;
+
 // Use an emulated thread so guest callbacks have a valid guest TLS/stack context.
-static Kernel::Thread g_backup_thread;
+static Kernel::PthreadT g_backup_thread{};
+static void* g_backup_thread_stack{};
 static std::counting_semaphore g_backup_thread_semaphore{0};
 
 static std::mutex g_backup_running_mutex;
@@ -203,20 +216,45 @@ static void BackupThreadBody() {
     g_backup_status = WorkerStatus::NotStarted;
 }
 
+static void* PS4_SYSV_ABI BackupThreadEntry(void*) {
+    BackupThreadBody();
+    return nullptr;
+}
+
+static void JoinBackupThread() {
+    if (g_backup_thread) {
+        g_libkernel->posix_pthread_join(g_backup_thread, nullptr);
+        g_backup_thread = nullptr;
+    }
+    if (g_backup_thread_stack) {
+        Kernel::FreeSystemStack(g_backup_thread_stack, BackupThreadStackSize);
+        g_backup_thread_stack = nullptr;
+    }
+}
+
+void RegisterImports(HleModuleDefinition& module) {
+    g_libkernel = &module.AddImports<LibkernelImports>("libkernel", "libkernel", 1);
+}
+
 void StartThread() {
     if (g_backup_status != WorkerStatus::NotStarted) {
         return;
     }
-    g_backup_thread.Join();
+    JoinBackupThread();
     while (g_backup_thread_semaphore.try_acquire()) {
     }
     g_backup_stopping = false;
     LOG_DEBUG(Lib_SaveData, "Starting backup thread");
     g_backup_status = WorkerStatus::Waiting;
-    g_backup_thread.Run([](std::stop_token) { BackupThreadBody(); });
+    Kernel::PthreadAttrT attr{};
+    g_libkernel->posix_pthread_attr_init(&attr);
+    g_backup_thread_stack = Kernel::AllocateSystemStack(BackupThreadStackSize);
+    g_libkernel->posix_pthread_attr_setstack(&attr, g_backup_thread_stack, BackupThreadStackSize);
+    g_libkernel->posix_pthread_create(&g_backup_thread, &attr, BackupThreadEntry, nullptr);
+    g_libkernel->posix_pthread_attr_destroy(&attr);
 }
 
-void StopThread() {
+void StopThread(bool from_guest) {
     if (g_backup_status == WorkerStatus::NotStarted || g_backup_status == WorkerStatus::Stopping) {
         return;
     }
@@ -232,9 +270,9 @@ void StopThread() {
         g_backup_queue.emplace_back(BackupRequest{});
     }
     g_backup_thread_semaphore.release();
-    if (Kernel::g_curthread != nullptr) {
+    if (from_guest) {
         // Called from a guest thread (sceSaveDataTerminate): a guest join is valid here.
-        g_backup_thread.Join();
+        JoinBackupThread();
     } else {
         // Called from a host thread (Emulator::Shutdown via at_quick_exit).
         for (int i = 0; i < 100 && g_backup_status != WorkerStatus::NotStarted; ++i) {
@@ -293,6 +331,10 @@ bool Restore(const std::filesystem::path& save_path) {
     return true;
 }
 
+std::unique_lock<std::mutex> LockForWrite() {
+    return std::unique_lock{g_backup_running_mutex};
+}
+
 WorkerStatus GetWorkerStatus() {
     return g_backup_status;
 }
@@ -302,6 +344,11 @@ bool IsBackupExecutingFor(const std::filesystem::path& save_path) {
     const auto& it =
         std::ranges::find(g_backup_queue, save_path, [](const auto& v) { return v.save_path; });
     return it != g_backup_queue.end() && !it->done;
+}
+
+bool HasPendingEvents() {
+    std::scoped_lock lk{g_backup_queue_mutex};
+    return !g_backup_queue.empty() || g_backup_status == WorkerStatus::Running;
 }
 
 std::filesystem::path MakeBackupPath(const std::filesystem::path& save_path) {
