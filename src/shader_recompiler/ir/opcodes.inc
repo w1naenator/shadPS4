@@ -33,6 +33,7 @@ OPCODE(LoadSharedU32,                                       U32,            U32,
 OPCODE(LoadSharedU64,                                       U64,            U32,                                                                            )
 OPCODE(WriteSharedU16,                                      Void,           U32,            U16,                                                            )
 OPCODE(WriteSharedU32,                                      Void,           U32,            U32,                                                            )
+OPCODE(PredicatedWriteSharedU32,                            Void,           U32,            U32,             U1,                                            )
 OPCODE(WriteSharedU64,                                      Void,           U32,            U64,                                                            )
 
 // Shared atomic operations
@@ -69,6 +70,8 @@ OPCODE(GetScalarRegister,                                   U32,            Scal
 OPCODE(SetScalarRegister,                                   Void,           ScalarReg,      U32,                                                            )
 OPCODE(GetVectorRegister,                                   U32,            VectorReg,                                                                      )
 OPCODE(SetVectorRegister,                                   Void,           VectorReg,      U32,                                                            )
+OPCODE(VMovRelS,                                            U32,            VectorReg,      U32,                                                            )
+OPCODE(VMovRelD,                                            Void,           VectorReg,      U32,            U32,                                            )
 OPCODE(GetVirtualRegister,                                  Opaque,         VirtualReg,                                                                     )
 OPCODE(SetVirtualRegister,                                  Void,           VirtualReg,     Opaque,                                                         )
 OPCODE(GetGotoVariable,                                     U1,             U32,                                                                            )
@@ -460,11 +463,14 @@ OPCODE(CubeFaceMajorAxis,                                   F32,            F32,
 
 // Warp operations
 OPCODE(LaneId,                                              U32,                                                                                            )
-OPCODE(WarpId,                                              U32,                                                                                            )
+OPCODE(WaveId,                                              U32,                                                                                            )
+OPCODE(SubgroupId,                                          U32,                                                                                            )
 OPCODE(QuadBroadcast,                                       U32,            U32,            U32                                                             )
 OPCODE(Shuffle,                                             U32,            U32,            U32                                                             )
 OPCODE(ShuffleXor,                                          U32,            U32,            U32,                                                            )
+OPCODE(ElectOrLane0,                                        U1,             U1,                                                                             )
 OPCODE(ReadFirstLane,                                       U32,            U32,                                                                            )
+OPCODE(OrderedCountEpilogue,                                U32,            U32,            U1,                                                             )
 OPCODE(ReadLane,                                            U32,            U32,            U32                                                             )
 OPCODE(WriteLane,                                           U32,            U32,            U32,            U32                                             )
 OPCODE(Ballot,                                              U64,            U1,                                                                             )
@@ -472,6 +478,7 @@ OPCODE(BallotFindLsb,                                       U32,            U64,
 OPCODE(InverseBallot,                                       U1,             U64,                                                                            )
 OPCODE(DataAppend,                                          U32,            U32,            U1                                                              )
 OPCODE(DataConsume,                                         U32,            U32,            U1                                                              )
+OPCODE(OrderedCount,                                        U32,            U32,            U32,            U32,            U1,              U1             )
 OPCODE(GroupAny,                                            U1,             U1,                                                                             )
 
 // Time operations

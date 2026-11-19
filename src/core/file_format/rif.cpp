@@ -25,8 +25,9 @@ bool RIF::Open(const std::filesystem::path& ridx_path, const std::filesystem::pa
     }
 
     std::vector<u8> ridx(ridxSize);
-    ridx_file.Seek(0);
-    ridx_file.Read(ridx);
+    if (ridx_file.Read(ridx) != ridx.size()) {
+        return false;
+    }
     ridx_file.Close();
 
     const u64 rifaSize = rifa_file.GetSize();
@@ -36,8 +37,9 @@ bool RIF::Open(const std::filesystem::path& ridx_path, const std::filesystem::pa
     }
 
     std::vector<u8> rifa(rifaSize);
-    rifa_file.Seek(0);
-    rifa_file.Read(rifa);
+    if (rifa_file.Read(rifa) != rifa.size()) {
+        return false;
+    }
     rifa_file.Close();
 
     return Open(ridx, rifa);
@@ -49,6 +51,12 @@ bool RIF::Open(const std::vector<u8>& ridx_buffer, const std::vector<u8>& rifa_b
 
     service_id = "";
     license_only_entitlements.clear();
+    all_entitlements.clear();
+
+    if (ridx_buffer.size() < sizeof(RIDXHeader) || rifa_buffer.size() < sizeof(RIFAHeader)) {
+        LOG_ERROR(Core, "Truncated RIDX or RIFA header");
+        return false;
+    }
 
     RIDXHeader ridx_header{};
     std::memcpy(&ridx_header, ridx_data, sizeof(ridx_header));
@@ -59,6 +67,11 @@ bool RIF::Open(const std::vector<u8>& ridx_buffer, const std::vector<u8>& rifa_b
     }
     if (ridx_header.version != RIDX_VERSION) {
         LOG_ERROR(Core, "Unsupported RIDX version: 0x{:08x}", ridx_header.version);
+        return false;
+    }
+
+    if (ridx_header.entry_count > (ridx_buffer.size() - sizeof(RIDXHeader)) / sizeof(RIDXEntry)) {
+        LOG_ERROR(Core, "Truncated RIDX entries");
         return false;
     }
 
@@ -76,8 +89,10 @@ bool RIF::Open(const std::vector<u8>& ridx_buffer, const std::vector<u8>& rifa_b
         RIDXEntry entry{};
         std::memcpy(&entry, ridx_data + sizeof(RIDXHeader) + i * sizeof(RIDXEntry), sizeof(entry));
 
-        if (entry.rif_size != sizeof(RIFData)) {
-            LOG_ERROR(Core, "Invalid RIF size at {}", i);
+        if (entry.rif_size != sizeof(RIFData) || entry.rif_offset < sizeof(RIFAHeader) ||
+            entry.rif_offset > rifa_buffer.size() ||
+            entry.rif_size > rifa_buffer.size() - entry.rif_offset) {
+            LOG_ERROR(Core, "Invalid RIF entry at {}", i);
             continue;
         }
 
@@ -89,12 +104,40 @@ bool RIF::Open(const std::vector<u8>& ridx_buffer, const std::vector<u8>& rifa_b
             continue;
         }
 
+        std::string entitlement_id(
+            entry.entitlement_label,
+            strnlen(entry.entitlement_label, sizeof(entry.entitlement_label)));
+        all_entitlements.emplace(entitlement_id, rif);
+
         // License-only content has a specific type ID. Ignore anything else.
         if (rif.content_type == RIF_CONTENT_TYPE_PS4AL) {
-            std::string entitlement_id(entry.entitlement_label, sizeof(entry.entitlement_label));
             license_only_entitlements.emplace(entitlement_id, rif);
         }
     }
 
     return true;
+}
+
+std::optional<u32> RIF::GetSkuFlag() const {
+    for (const auto& [label, rif] : all_entitlements) {
+        if (rif.content_type == 0x1a00 || rif.content_type == 0x001a) {
+            u16 val_le = static_cast<u16>(rif.sku_flag);
+            u16 val_be = std::byteswap(val_le);
+            u16 flag = (val_be != 0 && val_be < 0x100) ? val_be : val_le;
+            if (flag != 0) {
+                return flag;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+bool RIF::GetEntitlementKey(std::string_view label, std::span<u8, 16> out_key) const {
+    auto it = all_entitlements.find(std::string(label));
+    if (it != all_entitlements.end()) {
+        std::memcpy(out_key.data(), &it->second.encrypted_secret[RIF_SECRET_ENTITLEMENT_KEY_OFFSET],
+                    16);
+        return true;
+    }
+    return false;
 }
